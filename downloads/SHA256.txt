@@ -1,0 +1,1 @@
+61f912a2be60db9ecaf6fdb26101b7a42b4abba03b825ee6eca7a1d171cbe8a4  FerricWeather_v0.1.0_Windows_x64.zip
