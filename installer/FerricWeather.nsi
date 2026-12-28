@@ -1,7 +1,7 @@
 ; FerricWeather per-user installer. No administrator rights, security changes,
 ; network downloads, or automatic startup entries are requested.
 Unicode true
-Name "FerricWeather 1.0"
+Name "FerricWeather 1.1"
 Caption "FerricWeather Setup"
 RequestExecutionLevel user
 InstallDir "$APPDATA\FerricWeather"
@@ -19,19 +19,19 @@ XPStyle on
   !define NOTICES "${__FILEDIR__}\ThirdPartyNotices.txt"
 !endif
 !ifndef OUTPUT
-  !define OUTPUT "${__FILEDIR__}\..\downloads\FerricWeather_Setup_v1.0.0.exe"
+  !define OUTPUT "${__FILEDIR__}\..\downloads\FerricWeather_Setup_v1.1.0.exe"
 !endif
 OutFile "${OUTPUT}"
 Icon "${__FILEDIR__}\..\assets\ferricweather.ico"
 UninstallIcon "${__FILEDIR__}\..\assets\ferricweather.ico"
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.1.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "FerricWeather"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.0.0"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.0.0.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.1.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.1.0.0"
 VIAddVersionKey /LANG=1033 "FileDescription" "FerricWeather per-user installer"
 VIAddVersionKey /LANG=1033 "CompanyName" "FerricWeather contributors"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 FerricWeather contributors"
-VIAddVersionKey /LANG=1033 "OriginalFilename" "FerricWeather_Setup_v1.0.0.exe"
+VIAddVersionKey /LANG=1033 "OriginalFilename" "FerricWeather_Setup_v1.1.0.exe"
 
 !define MUI_ABORTWARNING
 !define MUI_ICON "${__FILEDIR__}\..\assets\ferricweather.ico"
@@ -100,7 +100,7 @@ Section "FerricWeather" SEC_MAIN
     IfErrors install_error
     ClearErrors
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather" "DisplayName" "FerricWeather"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather" "DisplayVersion" "1.0.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather" "DisplayVersion" "1.1.0"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather" "Publisher" "FerricWeather contributors"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather" "DisplayIcon" "$INSTDIR\FerricWeather.exe,0"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather" "InstallLocation" "$INSTDIR"

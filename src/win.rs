@@ -17,14 +17,14 @@ use windows_sys::Win32::{
 const CLASS:&str="FerricWeatherPanelV1";
 const W:i32=342; const H:i32=56; const EW:i32=382; const EH:i32=432;
 const TIMER:usize=1;
-const REFRESH:u32=100; const PIN:u32=101; const EXIT:u32=102; const SOLID:u32=103; const RESET:u32=104; const LOCK:u32=105; const ACCENT:u32=106; const STARTUP:u32=107; const LOCATION:u32=108; const SOURCES:u32=109; const TYPEFACE:u32=110; const RESET_FONT:u32=111; const LOCATION_OPEN:u32=WM_APP+10;
+const REFRESH:u32=100; const PIN:u32=101; const EXIT:u32=102; const SOLID:u32=103; const RESET:u32=104; const LOCK:u32=105; const ACCENT:u32=106; const STARTUP:u32=107; const LOCATION:u32=108; const SOURCES:u32=109; const TYPEFACE:u32=110; const RESET_FONT:u32=111; const GLASS:u32=112; const LOCATION_OPEN:u32=WM_APP+10;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain([0]).collect()}
 fn error(s:&str)->String{format!("{s}: {}",std::io::Error::last_os_error())}
 struct Internet(*mut c_void);
 impl Drop for Internet{fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}}
 fn handle(h:*mut c_void,what:&str)->Result<Internet,String>{if h.is_null(){Err(error(what))}else{Ok(Internet(h))}}
 fn http_get(host:&str,path:&str)->Result<Vec<u8>,String>{unsafe{
-    let ua=wide("FerricWeather/1.0.0 (Windows native)");
+    let ua=wide("FerricWeather/1.1.0 (Windows native)");
     let session=handle(WinHttpOpen(ua.as_ptr(),WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,null(),null(),0),"Open network session")?;
     WinHttpSetTimeouts(session.0,5000,7000,7000,9000);
     let host=wide(host);
@@ -80,9 +80,9 @@ unsafe fn load_inter(){
     }
 }
 // Version 0.1.1 uses a documented layered-window surface; no DWM accent hook.
-fn theme_settings(accent:Option<u32>,font:Option<&str>)->Theme{
+fn theme_settings(accent:Option<u32>,font:Option<&str>,glass:GlassSettings)->Theme{
     let mut t=theme();if let Some(c)=accent{t.palette.accent=c;}
-    if let Some(face)=font.filter(|s|valid_custom_font(s)){t.font=face.into();}t
+    if let Some(face)=font.filter(|s|valid_custom_font(s)){t.font=face.into();}t.palette=glass.apply(t.palette);t
 }
 fn settings_path()->Option<PathBuf>{
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|p|p.join("FerricWeather").join("position.json"))
@@ -97,7 +97,7 @@ fn save_position(a:&App){
     if a.demo{return;}
     if let Some(p)=settings_path(){
         if let Some(parent)=p.parent(){if std::fs::create_dir_all(parent).is_err(){return;}}
-        if let Ok(b)=serde_json::to_vec(&SavedPosition{locked:a.locked,xy:Some([a.pill.left,a.pill.top]),accent:a.accent,font:a.custom_font.clone(),location:a.location.clone()}){
+        if let Ok(b)=serde_json::to_vec(&SavedPosition{locked:a.locked,xy:Some([a.pill.left,a.pill.top]),accent:a.accent,font:a.custom_font.clone(),location:a.location.clone(),glass:a.glass}){
             let tmp=p.with_extension("tmp");
             if std::fs::write(&tmp,b).is_ok(){let _=std::fs::rename(tmp,p);}
         }
@@ -107,13 +107,15 @@ fn save_position(a:&App){
 struct Reply{weather:Result<Weather,String>,moons:Option<Vec<NaiveDateTime>>}
 struct Drag{start:POINT,rect:RECT,moved:bool}
 struct App{
-    t:Theme,layered:bool,glass_enabled:bool,expanded:bool,up:bool,pinned:bool,locked:bool,saved_xy:Option<[i32;2]>,accent:Option<u32>,preview:Option<Option<u32>>,custom_font:Option<String>,location:Option<Location>,
+    t:Theme,layered:bool,glass_enabled:bool,expanded:bool,up:bool,pinned:bool,locked:bool,saved_xy:Option<[i32;2]>,accent:Option<u32>,preview:Option<Option<u32>>,custom_font:Option<String>,location:Option<Location>,glass:GlassSettings,preview_glass:Option<GlassSettings>,
     pill:RECT,drag:Option<Drag>,weather:Option<Weather>,moons:Vec<NaiveDateTime>,
     result:Option<Receiver<Reply>>,next:Instant,last_ok:Option<Instant>,status:Option<String>,demo:bool,
 }
 impl App{
-    fn new(demo:bool,safe:bool)->Self{let saved=load_position(demo); let accent=saved.accent.filter(|v|*v<=0xffffff);let custom_font=saved.font.filter(|f|valid_custom_font(f)); Self{t:theme_settings(accent,custom_font.as_deref()),layered:!safe,glass_enabled:!safe,expanded:false,up:true,pinned:true,locked:saved.locked,saved_xy:saved.xy,accent,preview:None,custom_font,location:if demo{Some(demo_location())}else{saved.location.filter(Location::validate)},
+    fn new(demo:bool,safe:bool)->Self{let saved=load_position(demo); let accent=saved.accent.filter(|v|*v<=0xffffff);let custom_font=saved.font.filter(|f|valid_custom_font(f));let glass=saved.glass.normalized(); Self{t:theme_settings(accent,custom_font.as_deref(),glass),layered:!safe,glass_enabled:!safe&&glass.enabled.unwrap_or(true),expanded:false,up:true,pinned:true,locked:saved.locked,saved_xy:saved.xy,accent,preview:None,custom_font,glass,preview_glass:None,location:if demo{Some(demo_location())}else{saved.location.filter(Location::validate)},
         pill:unsafe{zeroed()},drag:None,weather:None,moons:Vec::new(),result:None,next:Instant::now(),last_ok:None,status:None,demo}}
+    fn effective_glass(&self)->GlassSettings{self.preview_glass.unwrap_or(self.glass)}
+    fn current_theme(&self)->Theme{theme_settings(self.preview.unwrap_or(self.accent),self.custom_font.as_deref(),self.effective_glass())}
     fn begin(&mut self){
         if self.result.is_some(){return;}
         if self.demo{
@@ -198,7 +200,7 @@ unsafe fn context(hwnd:HWND,a:&mut App){
     let menu=CreatePopupMenu();if menu.is_null(){return;}
     let startup_entry=if a.demo{None}else{startup::existing()};
     let startup_label=if startup_entry.is_some()&&startup_entry!=startup::current_command(){"Run on startup (other location)"}else{"Run on startup"};
-    for (id,label,flags) in [(LOCATION,"Change location…",0),(REFRESH,"Refresh now",if a.location.is_none(){MF_GRAYED}else{0}),(PIN,"Always on top",if a.pinned{MF_CHECKED}else{0}),(SOLID,"Translucent glass",if a.glass_enabled&&a.layered{MF_CHECKED}else{0}),(LOCK,"Lock position",if a.locked{MF_CHECKED}else{0}),(ACCENT,"Accent colour (Lab)…",0),(TYPEFACE,"Choose typeface…",0),(RESET_FONT,"Use WinRust / Windows font",if a.custom_font.is_none(){MF_CHECKED}else{0}),(STARTUP,startup_label,if a.demo{MF_GRAYED}else if startup_entry.is_some(){MF_CHECKED}else{0}),(RESET,"Reset position",0),(SOURCES,"Weather data · Open-Meteo",0),(EXIT,"Exit weather panel",0)]{
+    for (id,label,flags) in [(LOCATION,"Change location…",0),(REFRESH,"Refresh now",if a.location.is_none(){MF_GRAYED}else{0}),(PIN,"Always on top",if a.pinned{MF_CHECKED}else{0}),(SOLID,"Translucent glass",if !a.layered{MF_GRAYED}else if a.glass_enabled{MF_CHECKED}else{0}),(GLASS,"Glass tint & opacity (Lab)…",0),(LOCK,"Lock position",if a.locked{MF_CHECKED}else{0}),(ACCENT,"Accent colour (Lab)…",0),(TYPEFACE,"Choose typeface…",0),(RESET_FONT,"Use WinRust / Windows font",if a.custom_font.is_none(){MF_CHECKED}else{0}),(STARTUP,startup_label,if a.demo{MF_GRAYED}else if startup_entry.is_some(){MF_CHECKED}else{0}),(RESET,"Reset position",0),(SOURCES,"Weather data · Open-Meteo",0),(EXIT,"Exit weather panel",0)]{
         AppendMenuW(menu,MF_STRING|flags,id as usize,wide(label).as_ptr());
     }
     let mut p:POINT=zeroed();GetCursorPos(&mut p);SetForegroundWindow(hwnd);
@@ -208,13 +210,14 @@ unsafe fn context(hwnd:HWND,a:&mut App){
         SOURCES=>open_source(hwnd,"https://open-meteo.com/"),
         REFRESH=>{a.begin();redraw(hwnd,a);},
         PIN=>{a.pinned=!a.pinned;set_rect(hwnd,rect(hwnd),a.pinned);},
-        SOLID=>{a.glass_enabled=!a.glass_enabled;redraw(hwnd,a);},
+        SOLID if a.layered=>{a.glass_enabled=!a.glass_enabled;a.glass.enabled=Some(a.glass_enabled);save_position(a);redraw(hwnd,a);},
         LOCK=>{a.locked=!a.locked;save_position(a);},
-        ACCENT=>{picker::open(hwnd,a);},
+        ACCENT=>{picker::open(hwnd,a,false);},
+        GLASS=>{picker::open(hwnd,a,true);},
         TYPEFACE=>{if let Some(face)=font_picker::choose(hwnd,&a.t.font){
-            a.custom_font=Some(face);a.t=theme_settings(a.preview.unwrap_or(a.accent),a.custom_font.as_deref());save_position(a);redraw(hwnd,a);
+            a.custom_font=Some(face);a.t=a.current_theme();save_position(a);redraw(hwnd,a);
         }},
-        RESET_FONT=>{a.custom_font=None;a.t=theme_settings(a.preview.unwrap_or(a.accent),None);save_position(a);redraw(hwnd,a);},
+        RESET_FONT=>{a.custom_font=None;a.t=a.current_theme();save_position(a);redraw(hwnd,a);},
         STARTUP if !a.demo=>{startup::toggle(hwnd);},
         RESET=>{a.saved_xy=None;start_pos(hwnd,a);save_position(a);redraw(hwnd,a);},
         EXIT=>{PostMessageW(hwnd,WM_CLOSE,0,0);},
@@ -347,8 +350,8 @@ unsafe fn present_layered(hwnd:HWND,a:&App)->bool{
     p.draw(a,logical(width),logical(height));
     GdiFlush();
     let pixels=std::slice::from_raw_parts_mut(ptr.cast::<u32>(),width as usize*height as usize);
-    finish_glass_surface(pixels,width as usize,height as usize,scale(12,d) as f32,
-        a.t.palette,a.glass_enabled,a.t.tint);
+    finish_glass_surface_alpha(pixels,width as usize,height as usize,scale(12,d) as f32,
+        a.t.palette,a.effective_glass().backdrop_alpha(a.t.tint,a.glass_enabled));
     let dest=POINT{x:r.left,y:r.top};let src=POINT{x:0,y:0};
     let size=SIZE{cx:width,cy:height};
     let blend=BLENDFUNCTION{BlendOp:AC_SRC_OVER as u8,BlendFlags:0,SourceConstantAlpha:255,AlphaFormat:AC_SRC_ALPHA as u8};
@@ -382,7 +385,7 @@ unsafe extern "system" fn wnd(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                 let mut ps:PAINTSTRUCT=zeroed();BeginPaint(hwnd,&mut ps);EndPaint(hwnd,&ps);
                 // Avoid an UpdateLayeredWindow / WM_PAINT feedback loop. State changes present explicitly.
             }else{paint(hwnd,a);}0}
-            WM_TIMER=>{let t=theme_settings(a.preview.unwrap_or(a.accent),a.custom_font.as_deref());let changed=t!=a.t;if changed{a.t=t;}
+            WM_TIMER=>{let t=a.current_theme();let changed=t!=a.t;if changed{a.t=t;}
                 let data=a.tick();if changed||data{redraw(hwnd,a);}0}
             WM_LBUTTONDOWN=>{
                 let y=(lp>>16) as i16 as i32;
@@ -416,7 +419,7 @@ unsafe extern "system" fn wnd(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                 if a.expanded{a.expanded=false;let d=(wp&0xffff)as u32;let b=if a.up{r.bottom}else{r.top+scale(H,d)};a.pill=RECT{left:r.right-scale(W,d),right:r.right,top:b-scale(H,d),bottom:b};set_rect(hwnd,a.pill,a.pinned);}
                 else{a.pill=r;set_rect(hwnd,r,a.pinned);}redraw(hwnd,a);0
             }
-            WM_SETTINGCHANGE|WM_THEMECHANGED|WM_DWMCOMPOSITIONCHANGED=>{a.t=theme_settings(a.preview.unwrap_or(a.accent),a.custom_font.as_deref());redraw(hwnd,a);0}
+            WM_SETTINGCHANGE|WM_THEMECHANGED|WM_DWMCOMPOSITIONCHANGED=>{a.t=a.current_theme();redraw(hwnd,a);0}
             _=>DefWindowProcW(hwnd,msg,wp,lp)
         }
     })

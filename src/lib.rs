@@ -266,6 +266,39 @@ pub struct SavedPosition {
     pub font: Option<String>,
     #[serde(default)]
     pub location: Option<location::Location>,
+    #[serde(default)]
+    pub glass: GlassSettings,
+}
+/// Independent local glass preferences. Missing fields inherit the existing theme.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct GlassSettings {
+    pub color: Option<u32>,
+    pub opacity: Option<u8>,
+    pub enabled: Option<bool>,
+}
+impl GlassSettings {
+    pub fn normalized(self)->Self {
+        Self{color:self.color.filter(|&c|c<=0xffffff),opacity:self.opacity.map(|v|v.clamp(25,100)),enabled:self.enabled}
+    }
+    pub fn backdrop_alpha(self, inherited_tint:u8, translucent:bool)->u8 {
+        if !translucent { return 255; }
+        match self.opacity {
+            Some(p)=>((u32::from(p.clamp(25,100))*255+50)/100) as u8,
+            None=>(202+(u32::from(inherited_tint.min(100))*38)/100) as u8,
+        }
+    }
+    pub fn apply(self, mut p:Palette)->Palette {
+        if let Some(c)=self.color.filter(|&c|c<=0xffffff) {
+            p.bg=c;
+            // Maintain foreground contrast across light/dark tint choices.
+            p.text=if is_light(c){rgb(0x141416)}else{rgb(0xf7f7f9)};
+            p.dim=blend(c,p.text,0.72);
+            p.line=blend(c,p.text,0.18);
+            p.hover=blend(c,p.text,0.10);
+        }
+        p
+    }
 }
 pub fn drag_crossed_threshold(dx:i32,dy:i32)->bool{dx.unsigned_abs()>4||dy.unsigned_abs()>4}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -300,10 +333,12 @@ fn corner_coverage(x:usize,y:usize,w:usize,h:usize,radius:f32)->f32{
     (r+0.5-d).clamp(0.0,1.0)
 }
 pub fn finish_glass_surface(pixels:&mut [u32],width:usize,height:usize,radius:f32,p:Palette,translucent:bool,tint:u8){
+    finish_glass_surface_alpha(pixels,width,height,radius,p,GlassSettings::default().backdrop_alpha(tint,translucent));
+}
+pub fn finish_glass_surface_alpha(pixels:&mut [u32],width:usize,height:usize,radius:f32,p:Palette,bg_alpha:u8){
     if width==0||height==0||width.checked_mul(height)!=Some(pixels.len()){return;}
     // Preserve readable opaque glyphs, icons and separators; only the backdrop is translucent.
     // The RGB equality check is exact because the backdrop was written to the DIB before GDI.
-    let bg_alpha=if translucent{(202+(u32::from(tint.min(100))*38)/100) as u8}else{255};
     for (y,row) in pixels.chunks_exact_mut(width).enumerate(){
         let bg=row_bg(p,y,height);
         for (x,pixel) in row.iter_mut().enumerate(){
@@ -344,7 +379,7 @@ mod presentation_tests{
         for c in s{let a=c>>24;assert!([0,8,16].into_iter().all(|shift|(c>>shift)&255<=a));}
     }
     #[test] fn lock_position_persists_and_missing_settings_default_unlocked(){
-        let s=SavedPosition{locked:true,xy:Some([-123,456]),accent:Some(0x00ff00),font:Some("Consolas".into()),location:Some(location::demo_location())};
+        let s=SavedPosition{locked:true,xy:Some([-123,456]),accent:Some(0x00ff00),font:Some("Consolas".into()),location:Some(location::demo_location()),glass:GlassSettings::default()};
         let b=serde_json::to_vec(&s).unwrap();assert_eq!(serde_json::from_slice::<SavedPosition>(&b).unwrap(),s);
         assert_eq!(serde_json::from_str::<SavedPosition>("{}").unwrap(),SavedPosition::default());
         assert!(!drag_crossed_threshold(4,-4));assert!(drag_crossed_threshold(5,0));assert!(drag_crossed_threshold(0,-5));
@@ -384,5 +419,37 @@ mod font_tests{
         assert_eq!(legacy.font,None);assert!(legacy.locked);
         let t=SavedPosition{font:Some("Georgia".into()),..legacy};
         assert_eq!(serde_json::from_slice::<SavedPosition>(&serde_json::to_vec(&t).unwrap()).unwrap().font.as_deref(),Some("Georgia"));
+    }
+}
+
+#[cfg(test)]
+mod glass_tests{
+    use super::*;
+    #[test]fn opacity_is_independent_and_legacy_default_unchanged(){
+        let old:SavedPosition=serde_json::from_str(r#"{"locked":true,"accent":123}"#).unwrap();
+        assert_eq!(old.glass,GlassSettings::default());
+        let g=GlassSettings{color:Some(rgb(0xbc6644)),opacity:Some(50),enabled:Some(true)};
+        let state=SavedPosition{glass:g,..old};
+        assert_eq!(serde_json::from_slice::<SavedPosition>(&serde_json::to_vec(&state).unwrap()).unwrap(),state);
+        assert_eq!(GlassSettings::default().backdrop_alpha(35,true),215);
+        assert_eq!(g.backdrop_alpha(35,true),128);
+        assert_eq!(g.backdrop_alpha(100,false),255);
+        assert_eq!(GlassSettings{opacity:Some(0),color:Some(0x1000000),..g}.normalized().opacity,Some(25));
+        assert_eq!(GlassSettings{opacity:Some(255),..g}.normalized().opacity,Some(100));
+        assert_eq!(GlassSettings{color:Some(0x1000000),..g}.normalized().color,None);
+    }
+    #[test]fn tint_does_not_change_accent_or_glyph_alpha(){
+        let base=base_palette("lagoon",false);
+        for tint in [0,0xffffff,rgb(0x2377ba)] {
+            let g=GlassSettings{color:Some(tint),opacity:Some(40),enabled:None};
+            let p=g.apply(base);assert_eq!(p.bg,tint);assert_eq!(p.accent,base.accent);
+            assert_ne!(is_light(p.bg),is_light(p.text));
+            let mut surf=vec![0;64*32];fill_glass_background(&mut surf,64,32,p);
+            let glyph=16*64+24;surf[glyph]=0x0000ff00;
+            finish_glass_surface_alpha(&mut surf,64,32,12.0,p,g.backdrop_alpha(35,true));
+            assert_eq!(surf[glyph],0xff00ff00);assert_eq!(surf[16*64+32]>>24,102);
+            assert_eq!(surf[0],0);
+            for c in surf{assert!([0,8,16].into_iter().all(|sh|(c>>sh)&255<=c>>24));}
+        }
     }
 }

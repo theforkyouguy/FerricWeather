@@ -7,3 +7,5 @@
 - Native layered surfaces and coverage compositing: documented Windows APIs. Lab colour conversion is CIELAB with D65 white point, matching sRGB's reference white.
 - The code is MIT. Weather and geocoding data have their own licences. The built-in free Open-Meteo endpoints are for non-commercial use under [Open-Meteo's terms](https://open-meteo.com/en/terms); commercial deployment must obtain suitable access or configure an appropriate provider under its terms.
 - On Search, the city/postal-code query is sent to the geocoding endpoint. After selecting a location, its coordinates are sent only to the weather endpoint; the UTC date is sent to USNO when a fresh phase table is required. Services see the connection IP in the normal way. No GPS lookup, IP geolocation, telemetry, account or central user database. Location and UI preferences are stored only on your device. All provider calls use HTTPS and a bounded background request.
+
+Provider privacy policies: [Open-Meteo terms and privacy](https://open-meteo.com/en/terms) (including location results from GeoNames), and [USNO privacy and security notice](https://aa.usno.navy.mil/about/PrivacyNotice).

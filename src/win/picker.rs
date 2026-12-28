@@ -2,23 +2,29 @@
 use super::*;
 use windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT;
 const PICKER_CLASS:&str="FerricWeatherAccentV1";
-const PW:i32=366;const PH:i32=418;const MX:i32=22;const MY:i32=56;const MS:i32=242;const SX:i32=282;const SW:i32=26;
+const PW:i32=366;const PH:i32=418;const GLASS_PH:i32=474;const MX:i32=22;const MY:i32=56;const MS:i32=242;const SX:i32=282;const SW:i32=26;
 const HEX_ID:usize=201;const PLANE_SIZE:usize=192;
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum DragMode{Matrix,Lightness}
+enum DragMode{Matrix,Lightness,Opacity}
 struct Picker{
-    main:HWND,base:Theme,lab:Lab,choice:Option<u32>,plane:Vec<u32>,plane_l:i32,
+    main:HWND,base:Theme,lab:Lab,choice:Option<u32>,plane:Vec<u32>,plane_l:i32,glass:bool,opacity:Option<u8>,
     edit:HWND,font:HFONT,drag:Option<DragMode>,committed:bool,valid_hex:bool
 }
 thread_local!{static PICKER:RefCell<Option<Picker>>=const{RefCell::new(None)};}
 impl Picker{
-    fn color(&self)->u32{self.choice.unwrap_or(self.base.palette.accent)}
+    fn default_color_value(&self)->u32{if self.glass{self.base.palette.bg}else{self.base.palette.accent}}
+    fn color(&self)->u32{self.choice.unwrap_or(self.default_color_value())}
+    fn height(&self)->i32{if self.glass{GLASS_PH}else{PH}}
+    fn button_y(&self)->i32{if self.glass{441}else{385}}
+    fn opacity_value(&self)->u8{self.opacity.unwrap_or_else(||((u32::from(GlassSettings::default().backdrop_alpha(self.base.tint,true))*100+127)/255) as u8).clamp(25,100)}
+    fn glass_settings(&self,original:GlassSettings)->GlassSettings{GlassSettings{color:self.choice,opacity:self.opacity,enabled:original.enabled}}
+
     fn rebuild(&mut self){
         let l=self.lab.l.round().clamp(0.0,100.0) as i32;
         if l!=self.plane_l||self.plane.is_empty(){self.plane_l=l;self.plane=lab_plane(l as f64,PLANE_SIZE);}
     }
     fn select(&mut self,c:u32){self.choice=Some(c);self.valid_hex=true;self.lab=colorref_to_lab(c);self.rebuild();}
-    fn default_color(&mut self){self.choice=None;self.valid_hex=true;self.lab=colorref_to_lab(self.base.palette.accent);self.rebuild();}
+    fn default_color(&mut self){self.choice=None;self.valid_hex=true;self.lab=colorref_to_lab(self.default_color_value());self.opacity=None;self.rebuild();}
     fn set_l(&mut self,l:f64){
         // Maintain hue/lightness; reduce chroma along the hue ray if the old chroma is outside the display gamut.
         let mut lab=Lab{l:l.clamp(0.0,100.0),a:self.lab.a,b:self.lab.b};
@@ -35,13 +41,20 @@ impl Picker{
 }
 unsafe fn live(p:&Picker){
     STATE.with(|s|if let Ok(mut st)=s.try_borrow_mut(){if let Some(a)=st.as_mut(){
-        a.preview=Some(p.choice);a.t=theme_settings(p.choice,a.custom_font.as_deref());redraw(p.main,a);
+        if p.glass{a.preview_glass=Some(p.glass_settings(a.glass));}else{a.preview=Some(p.choice);}
+        a.t=a.current_theme();redraw(p.main,a);
     }});
 }
 unsafe fn finish(p:&mut Picker,apply:bool){
     STATE.with(|s|if let Ok(mut st)=s.try_borrow_mut(){if let Some(a)=st.as_mut(){
-        if apply{a.accent=p.choice;save_position(a);}
-        a.preview=None;a.t=theme_settings(a.accent,a.custom_font.as_deref());redraw(p.main,a);
+        if p.glass{
+            if apply{a.glass=p.glass_settings(a.glass);save_position(a);}
+            a.preview_glass=None;
+        }else{
+            if apply{a.accent=p.choice;save_position(a);}
+            a.preview=None;
+        }
+        a.t=a.current_theme();redraw(p.main,a);
     }});
     p.committed=true;
 }
@@ -59,6 +72,10 @@ unsafe fn click_drag(hwnd:HWND,p:&mut Picker,x:i32,y:i32){
             p.set_l((100.0*(1.0-(y-MY).clamp(0,MS-1) as f64/(MS-1) as f64)).round());
             preview_and_draw(hwnd,p);
         },
+        Some(DragMode::Opacity)=>{
+            p.opacity=Some((25+((x-22).clamp(0,322)*75+161)/322) as u8);
+            live(p);InvalidateRect(hwnd,null(),0);
+        },
         _=>{}
     }
 }
@@ -75,14 +92,14 @@ unsafe fn button(p:&Painter,x:i32,y:i32,w:i32,label:&str,apply:bool){
 unsafe fn paint_picker(hwnd:HWND,p:&Picker){
     let mut ps:PAINTSTRUCT=zeroed();let dc=BeginPaint(hwnd,&mut ps);if dc.is_null(){return;}
     let mut r:RECT=zeroed();GetClientRect(hwnd,&mut r);
-    let d=dpi(hwnd);let mut theme=p.base.clone();theme.palette.accent=p.color();let pal=theme.palette;
-    let pw=scale(PW,d);let ph=scale(PH,d);
+    let d=dpi(hwnd);let mut theme=p.base.clone();if !p.glass{theme.palette.accent=p.color();}let pal=theme.palette;
+    let pw=scale(PW,d);let ph=scale(p.height(),d);
     let mem=CreateCompatibleDC(dc);let bmp=CreateCompatibleBitmap(dc,pw,ph);
     let dest=if !mem.is_null()&&!bmp.is_null(){mem}else{dc};
     let old=if dest==mem{SelectObject(mem,bmp)}else{null_mut()};
     let painter=Painter{dc:dest,d,t:theme,draw_bg:false};
-    painter.fill(0,0,PW,PH,pal.bg);
-    painter.text(20,9,PW-40,24,"ACCENT COLOUR  ·  CIELAB D65",15,true,pal.text,DT_LEFT);
+    painter.fill(0,0,PW,p.height(),pal.bg);
+    painter.text(20,9,PW-40,24,if p.glass{"GLASS TINT  ·  CIELAB D65"}else{"ACCENT COLOUR  ·  CIELAB D65"},15,true,pal.text,DT_LEFT);
     painter.text(20,34,260,18,"Drag the matrix or lightness slider",11,false,pal.dim,DT_LEFT);
     painter.text(SX-2,34,44,18,"L*",12,true,pal.text,DT_CENTER);
     let mut info:BITMAPINFO=zeroed();
@@ -110,11 +127,20 @@ unsafe fn paint_picker(hwnd:HWND,p:&Picker){
     painter.text(112,315,96,17,"HEX RGB",10,true,pal.dim,DT_LEFT);
     painter.fill(22,334,79,31,p.color());border(&painter,22,334,79,31,pal.line);
     painter.text(210,332,136,16,&format!("L {:.0}  a {:.0}  b {:.0}",p.lab.l,p.lab.a,p.lab.b),11,false,pal.text,DT_LEFT);
-    painter.text(210,351,136,14,if !p.valid_hex{"Enter 6 hex digits"}else if p.choice.is_some(){"Custom accent"}else{"WinRust accent"},10,false,pal.dim,DT_LEFT);
+    painter.text(210,351,136,14,if !p.valid_hex{"Enter 6 hex digits"}else if p.choice.is_some(){if p.glass{"Custom tint"}else{"Custom accent"}}else{"Inherited colour"},10,false,pal.dim,DT_LEFT);
     painter.text(22,368,322,14,"Grey cells: outside sRGB gamut",10,false,pal.dim,DT_LEFT);
-    button(&painter,22,385,119,"Use WinRust",false);
-    button(&painter,151,385,90,"Cancel",false);
-    button(&painter,251,385,93,"Apply",p.valid_hex);
+    if p.glass {
+        painter.text(22,386,322,19,&format!("GLASS OPACITY   {}%{}",p.opacity_value(),if p.opacity.is_none(){" (inherited)"}else{""}),11,true,pal.text,DT_LEFT);
+        painter.fill(22,410,322,9,pal.hover);
+        let x=22+(i32::from(p.opacity_value())-25)*322/75;
+        painter.fill(22,410,x-22,9,pal.accent);
+        painter.fill((x-4).clamp(22,336),406,8,17,pal.text);
+        painter.text(22,422,322,14,"25% translucent   ·   100% opaque",10,false,pal.dim,DT_CENTER);
+    }
+    let by=p.button_y();
+    button(&painter,22,by,119,if p.glass{"Use theme"}else{"Use WinRust"},false);
+    button(&painter,151,by,90,"Cancel",false);
+    button(&painter,251,by,93,"Apply",p.valid_hex);
     if dest==mem{BitBlt(dc,0,0,pw,ph,mem,0,0,SRCCOPY);SelectObject(mem,old);}
     if !bmp.is_null(){DeleteObject(bmp);}if !mem.is_null(){DeleteDC(mem);}
     EndPaint(hwnd,&ps);
@@ -143,9 +169,10 @@ unsafe extern "system" fn picker_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LR
             WM_LBUTTONDOWN=>{
                 if in_rect(x,y,MX,MY,MS,MS){p.drag=Some(DragMode::Matrix);SetCapture(hwnd);click_drag(hwnd,p,x,y);}
                 else if in_rect(x,y,SX-4,MY,SW+8,MS){p.drag=Some(DragMode::Lightness);SetCapture(hwnd);click_drag(hwnd,p,x,y);}
-                else if in_rect(x,y,22,385,119,31){p.default_color();preview_and_draw(hwnd,p);}
-                else if in_rect(x,y,151,385,90,31){finish(p,false);PostMessageW(hwnd,WM_CLOSE,0,0);}
-                else if in_rect(x,y,251,385,93,31)&&p.valid_hex{finish(p,true);PostMessageW(hwnd,WM_CLOSE,0,0);}
+                else if p.glass&&in_rect(x,y,22,401,322,22){p.drag=Some(DragMode::Opacity);SetCapture(hwnd);click_drag(hwnd,p,x,y);}
+                else if in_rect(x,y,22,p.button_y(),119,31){p.default_color();preview_and_draw(hwnd,p);}
+                else if in_rect(x,y,151,p.button_y(),90,31){finish(p,false);PostMessageW(hwnd,WM_CLOSE,0,0);}
+                else if in_rect(x,y,251,p.button_y(),93,31)&&p.valid_hex{finish(p,true);PostMessageW(hwnd,WM_CLOSE,0,0);}
                 0
             }
             WM_MOUSEMOVE=>{if p.drag.is_some(){click_drag(hwnd,p,x,y);}0}
@@ -165,24 +192,24 @@ unsafe extern "system" fn picker_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LR
         }
     })
 }
-pub unsafe fn open(main:HWND,a:&App){
+pub unsafe fn open(main:HWND,a:&App,glass:bool){
     let cls=wide(PICKER_CLASS);
     let previous=FindWindowW(cls.as_ptr(),null());if !previous.is_null(){ShowWindow(previous,SW_SHOW);SetForegroundWindow(previous);return;}
     let inst=GetModuleHandleW(null());
     let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(picker_proc),hInstance:inst,hCursor:LoadCursorW(null_mut(),IDC_ARROW),lpszClassName:cls.as_ptr(),..zeroed()};
     RegisterClassW(&wc);
-    let mut base=theme();base.font=a.t.font.clone();let choice=a.accent;
-    let lab=colorref_to_lab(choice.unwrap_or(base.palette.accent));
-    let mut picker=Picker{main,base,lab,choice,plane:Vec::new(),plane_l:-1,edit:null_mut(),font:null_mut(),drag:None,committed:false,valid_hex:true};
+    let mut base=theme();base.font=a.t.font.clone();let choice=if glass{a.glass.color}else{a.accent};
+    let lab=colorref_to_lab(choice.unwrap_or(if glass{base.palette.bg}else{base.palette.accent}));
+    let mut picker=Picker{main,base,lab,choice,glass,opacity:if glass{a.glass.opacity}else{None},plane:Vec::new(),plane_l:-1,edit:null_mut(),font:null_mut(),drag:None,committed:false,valid_hex:true};
     picker.rebuild();PICKER.with(|s|*s.borrow_mut()=Some(picker));
     let d=dpi(main);let style=WS_CAPTION|WS_SYSMENU;
-    let mut r=RECT{left:0,top:0,right:scale(PW,d),bottom:scale(PH,d)};let ex=WS_EX_TOOLWINDOW|WS_EX_TOPMOST;
+    let mut r=RECT{left:0,top:0,right:scale(PW,d),bottom:scale(if glass{GLASS_PH}else{PH},d)};let ex=WS_EX_TOOLWINDOW|WS_EX_TOPMOST;
     AdjustWindowRectExForDpi(&mut r,style,0,ex,d);
     let ar=rect(main);let work=workarea(ar);
     let (w,h)=(r.right-r.left,r.bottom-r.top);
     let x=(ar.left-w-scale(12,d)).clamp(work.left,(work.right-w).max(work.left));
     let y=ar.top.clamp(work.top,(work.bottom-h).max(work.top));
-    let hwnd=CreateWindowExW(ex,cls.as_ptr(),wide("FerricWeather · Accent").as_ptr(),style,x,y,w,h,main,null_mut(),inst,null());
+    let hwnd=CreateWindowExW(ex,cls.as_ptr(),wide(if glass{"FerricWeather · Glass"}else{"FerricWeather · Accent"}).as_ptr(),style,x,y,w,h,main,null_mut(),inst,null());
     if hwnd.is_null(){PICKER.with(|s|*s.borrow_mut()=None);return;}
     PICKER.with(|s|if let Some(p)=s.borrow_mut().as_mut(){
         let init=hex_color(p.color());let edit=CreateWindowExW(WS_EX_CLIENTEDGE,wide("EDIT").as_ptr(),wide(&init).as_ptr(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL as u32,scale(112,d),scale(334,d),scale(91,d),scale(31,d),hwnd,HEX_ID as HMENU,inst,null());

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0 — Glass customisation
+
+- Independent CIELAB/HEX glass tint, 25–100% opacity slider and persisted translucent/solid preference.
+- Existing colours, font and location are retained; reset glass settings to inherit the theme.
+- Native Windows CI checks the installer payload, product metadata, installation and uninstallation.
+
 ## 1.0.0 — Installable release
 
 - Per-user NSIS installer to Roaming AppData, Start menu shortcuts and uninstall entry; preserves preferences.

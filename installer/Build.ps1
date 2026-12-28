@@ -31,10 +31,29 @@ try {
     [IO.File]::WriteAllText($notices,($lines -join "`n"),[Text.UTF8Encoding]::new($false))
     $output = [IO.Path]::GetFullPath($OutputDirectory)
     New-Item -ItemType Directory -Force -Path $output | Out-Null
-    $setup = Join-Path $output 'FerricWeather_Setup_v1.0.0.exe'
+    $setup = Join-Path $output 'FerricWeather_Setup_v1.1.0.exe'
     & $MakensisPath "/V3" "/DAPP_EXE=$exe" "/DNOTICES=$notices" "/DOUTPUT=$setup" (Join-Path $PSScriptRoot 'FerricWeather.nsi')
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup)) { throw 'NSIS installer build failed.' }
     Copy-Item -LiteralPath $exe -Destination (Join-Path $output 'FerricWeather.exe') -Force
+    # Package only this source build and its notices; never reuse an old binary.
+    $staging = Join-Path ([IO.Path]::GetTempPath()) ('FerricWeather-' + [Guid]::NewGuid())
+    $portable = Join-Path $staging 'FerricWeather'
+    New-Item -ItemType Directory -Path $portable -Force | Out-Null
+    try {
+        Copy-Item -LiteralPath $exe -Destination (Join-Path $portable 'FerricWeather.exe')
+        foreach ($name in @('README.md','LICENSE','NOTICE.md','SIGNING.md','third-party')) {
+            Copy-Item -LiteralPath (Join-Path $root $name) -Destination $portable -Recurse
+        }
+        Set-Content -LiteralPath (Join-Path $portable 'Safe Mode.cmd') -Value '@start "" "%~dp0FerricWeather.exe" --safe' -Encoding ascii
+        Set-Content -LiteralPath (Join-Path $portable 'Demo Forecast.cmd') -Value '@start "" "%~dp0FerricWeather.exe" --demo --expanded' -Encoding ascii
+        $zip = Join-Path $output 'FerricWeather_v1.1.0_Windows_x64.zip'
+        Compress-Archive -LiteralPath $portable -DestinationPath $zip -Force
+        $releaseHashes = foreach ($file in @($setup,$zip)) {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path -Leaf $file)
+        }
+        [IO.File]::WriteAllText((Join-Path $output 'SHA256_v1.1.0.txt'),($releaseHashes -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
+    }
+    finally { Remove-Item -LiteralPath $staging -Recurse -Force }
     $hashes = Get-ChildItem $output -Filter '*.exe' | Sort-Object Name | ForEach-Object {
         '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
     }

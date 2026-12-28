@@ -18,6 +18,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -36,9 +37,67 @@ jobs:
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File installer/Build.ps1 -MakensisPath "%ProgramFiles(x86)%\NSIS\makensis.exe" -OutputDirectory "%RUNNER_TEMP%\ferric-artifacts"
           if errorlevel 1 exit /b 1
+      - name: Verify installation and uninstallation on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:RUNNER_TEMP 'ferric-artifacts'
+          $setup = Join-Path $dist 'FerricWeather_Setup_v1.1.0.exe'
+          $app = Join-Path $dist 'FerricWeather.exe'
+          $installed = Join-Path $env:APPDATA 'FerricWeather'
+          $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather'
+          $startup = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (Test-Path -LiteralPath $installed) { throw 'Expected a clean test runner.' }
+          $before = (Get-ItemProperty -LiteralPath $startup -Name FerricWeather -ErrorAction SilentlyContinue).FerricWeather
+          foreach ($binary in @($app, $setup)) {
+            $version = (Get-Item -LiteralPath $binary).VersionInfo
+            if ($version.ProductName -ne 'FerricWeather' -or $version.ProductVersion -ne '1.1.0') { throw "Unexpected product metadata: $binary" }
+          }
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Setup exited with $($p.ExitCode)" }
+          $installedApp = Join-Path $installed 'FerricWeather.exe'
+          if ((Get-FileHash -LiteralPath $installedApp).Hash -ne (Get-FileHash -LiteralPath $app).Hash) { throw 'Installed app differs from CI build.' }
+          foreach ($file in @('README.md', 'LICENSE.txt', 'NOTICE.md', 'ThirdPartyNotices.txt', 'Uninstall.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installed $file))) { throw "Missing installed file: $file" }
+          }
+          if (-not (Test-Path -LiteralPath $registry)) { throw 'Missing uninstall registration.' }
+          $after = (Get-ItemProperty -LiteralPath $startup -Name FerricWeather -ErrorAction SilentlyContinue).FerricWeather
+          if ($before -ne $after) { throw 'Setup modified startup without consent.' }
+          $p = Start-Process -FilePath (Join-Path $installed 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstaller exited with $($p.ExitCode)" }
+          for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $installed); $i++) { Start-Sleep -Seconds 1 }
+          if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $registry)) { throw 'Uninstallation left app files or registration.' }
+          Write-Host 'Installer/uninstaller and product metadata verified.'
       - name: Upload unsigned build for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ferricweather-unsigned-windows-x64
           path: ${{ runner.temp }}/ferric-artifacts/
           if-no-files-found: error
+  publish-1-1-0:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'theforkyouguy/FerricWeather'
+    concurrency:
+      group: ferricweather-release-1.1.0
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ferricweather-unsigned-windows-x64
+          path: release-files
+      - name: Verify and publish only the requested version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            echo "Release already exists; leaving it unchanged."
+          else
+            (cd release-files && sha256sum -c SHA256_v1.1.0.txt)
+            gh release create v1.1.0 release-files/FerricWeather_Setup_v1.1.0.exe release-files/FerricWeather_v1.1.0_Windows_x64.zip release-files/SHA256_v1.1.0.txt --target "$GITHUB_SHA" --title "FerricWeather 1.1.0" --notes-file installer/RELEASE_NOTES_1.1.0.md
+          fi
