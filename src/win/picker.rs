@@ -35,13 +35,13 @@ impl Picker{
 }
 unsafe fn live(p:&Picker){
     STATE.with(|s|if let Ok(mut st)=s.try_borrow_mut(){if let Some(a)=st.as_mut(){
-        a.preview=Some(p.choice);a.t=theme_accent(p.choice);redraw(p.main,a);
+        a.preview=Some(p.choice);a.t=theme_settings(p.choice,a.custom_font.as_deref());redraw(p.main,a);
     }});
 }
 unsafe fn finish(p:&mut Picker,apply:bool){
     STATE.with(|s|if let Ok(mut st)=s.try_borrow_mut(){if let Some(a)=st.as_mut(){
         if apply{a.accent=p.choice;save_position(a);}
-        a.preview=None;a.t=theme_accent(a.accent);redraw(p.main,a);
+        a.preview=None;a.t=theme_settings(a.accent,a.custom_font.as_deref());redraw(p.main,a);
     }});
     p.committed=true;
 }
@@ -171,7 +171,7 @@ pub unsafe fn open(main:HWND,a:&App){
     let inst=GetModuleHandleW(null());
     let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(picker_proc),hInstance:inst,hCursor:LoadCursorW(null_mut(),IDC_ARROW),lpszClassName:cls.as_ptr(),..zeroed()};
     RegisterClassW(&wc);
-    let base=theme();let choice=a.accent;
+    let mut base=theme();base.font=a.t.font.clone();let choice=a.accent;
     let lab=colorref_to_lab(choice.unwrap_or(base.palette.accent));
     let mut picker=Picker{main,base,lab,choice,plane:Vec::new(),plane_l:-1,edit:null_mut(),font:null_mut(),drag:None,committed:false,valid_hex:true};
     picker.rebuild();PICKER.with(|s|*s.borrow_mut()=Some(picker));

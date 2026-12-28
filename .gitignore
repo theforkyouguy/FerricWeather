@@ -3,3 +3,4 @@ polish-preview.ppm
 polish-preview.png
 *.pdb
 *.tmp
+/installer/ThirdPartyNotices.txt

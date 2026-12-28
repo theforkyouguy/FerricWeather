@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0 — Installable release
+
+- Per-user NSIS installer to Roaming AppData, Start menu shortcuts and uninstall entry; preserves preferences.
+- Native installed-font picker with reset to WinRust/system font.
+- Application and installer version resources, and documented unsigned build process for future SignPath approval.
+
 ## 0.1.0 — Initial public preview
 
 - Global city/postal-code search and explicit first-run location selection; no automatic geolocation.

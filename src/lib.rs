@@ -263,6 +263,8 @@ pub struct SavedPosition {
     #[serde(default)]
     pub accent: Option<u32>,
     #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
     pub location: Option<location::Location>,
 }
 pub fn drag_crossed_threshold(dx:i32,dy:i32)->bool{dx.unsigned_abs()>4||dy.unsigned_abs()>4}
@@ -342,7 +344,7 @@ mod presentation_tests{
         for c in s{let a=c>>24;assert!([0,8,16].into_iter().all(|shift|(c>>shift)&255<=a));}
     }
     #[test] fn lock_position_persists_and_missing_settings_default_unlocked(){
-        let s=SavedPosition{locked:true,xy:Some([-123,456]),accent:Some(0x00ff00),location:Some(location::demo_location())};
+        let s=SavedPosition{locked:true,xy:Some([-123,456]),accent:Some(0x00ff00),font:Some("Consolas".into()),location:Some(location::demo_location())};
         let b=serde_json::to_vec(&s).unwrap();assert_eq!(serde_json::from_slice::<SavedPosition>(&b).unwrap(),s);
         assert_eq!(serde_json::from_str::<SavedPosition>("{}").unwrap(),SavedPosition::default());
         assert!(!drag_crossed_threshold(4,-4));assert!(drag_crossed_threshold(5,0));assert!(drag_crossed_threshold(0,-5));
@@ -366,5 +368,21 @@ mod global_tests {
         d["daily"]["sunset"][1]=serde_json::Value::Null;
         let w=parse_weather(&serde_json::to_vec(&d).unwrap()).unwrap();
         assert!(w.daily.sunrise[1].is_none());assert!(w.daily.sunset[1].is_none());
+    }
+}
+
+/// Win32 LOGFONTW allows 31 UTF-16 code units plus a terminator.
+pub fn valid_custom_font(s:&str)->bool {
+    !s.trim().is_empty() && s.encode_utf16().count()<=31 && !s.chars().any(char::is_control) && !s.starts_with('@')
+}
+#[cfg(test)]
+mod font_tests{
+    use super::*;
+    #[test]fn custom_face_validation_and_backward_compatible_storage(){
+        assert!(valid_custom_font("Segoe UI"));assert!(valid_custom_font("Noto Sans CJK JP"));assert!(!valid_custom_font(""));assert!(!valid_custom_font("@vertical"));assert!(!valid_custom_font("a\nb"));assert!(!valid_custom_font(&"x".repeat(32)));
+        let legacy:SavedPosition=serde_json::from_str(r#"{"locked":true,"xy":[5,8],"accent":255}"#).unwrap();
+        assert_eq!(legacy.font,None);assert!(legacy.locked);
+        let t=SavedPosition{font:Some("Georgia".into()),..legacy};
+        assert_eq!(serde_json::from_slice::<SavedPosition>(&serde_json::to_vec(&t).unwrap()).unwrap().font.as_deref(),Some("Georgia"));
     }
 }
