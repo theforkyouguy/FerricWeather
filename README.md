@@ -10,6 +10,10 @@ A simple, rust coded weather widget for your desktop.
 
 *The image above is a renderer preview, not a screenshot of the Windows interface.*
 
+![Actual screenshot 1](assets/Screenshot%202026-12-28%20215446.png) ![Actual screenshot 1](assets/Screenshot%202026-12-28%20215550.png)
+
+*These however, are. 😎*
+
 ## Features
 
 - Compact weather pill; click to expand and collapse a five-day forecast with current conditions, high/low, and local sunrise/sunset.
