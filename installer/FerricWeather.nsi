@@ -13,17 +13,17 @@ XPStyle on
 !include "x64.nsh"
 !include "WinVer.nsh"
 !ifndef APP_EXE
-  !define APP_EXE "../target/release/ferric-weather.exe"
+  !define APP_EXE "${__FILEDIR__}\..\target\release\ferric-weather.exe"
 !endif
 !ifndef NOTICES
-  !define NOTICES "ThirdPartyNotices.txt"
+  !define NOTICES "${__FILEDIR__}\ThirdPartyNotices.txt"
 !endif
 !ifndef OUTPUT
-  !define OUTPUT "../downloads/FerricWeather_Setup_v1.0.0.exe"
+  !define OUTPUT "${__FILEDIR__}\..\downloads\FerricWeather_Setup_v1.0.0.exe"
 !endif
 OutFile "${OUTPUT}"
-Icon "../assets/ferricweather.ico"
-UninstallIcon "../assets/ferricweather.ico"
+Icon "${__FILEDIR__}\..\assets\ferricweather.ico"
+UninstallIcon "${__FILEDIR__}\..\assets\ferricweather.ico"
 VIProductVersion "1.0.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "FerricWeather"
 VIAddVersionKey /LANG=1033 "ProductVersion" "1.0.0"
@@ -34,8 +34,8 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 FerricWeather co
 VIAddVersionKey /LANG=1033 "OriginalFilename" "FerricWeather_Setup_v1.0.0.exe"
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "../assets/ferricweather.ico"
-!define MUI_UNICON "../assets/ferricweather.ico"
+!define MUI_ICON "${__FILEDIR__}\..\assets\ferricweather.ico"
+!define MUI_UNICON "${__FILEDIR__}\..\assets\ferricweather.ico"
 !define MUI_WELCOMEPAGE_TITLE "Welcome to FerricWeather"
 !define MUI_WELCOMEPAGE_TEXT "FerricWeather installs for your account in Roaming AppData, adds a Start menu shortcut and registers an uninstall entry. It does not require administrator rights, create a startup entry, change Windows security settings or detect your location.$\r$\n$\r$\nAfter launch, choose a city or postal code. Search and weather queries are sent to Open-Meteo/GeoNames; lunar event dates are sent to the US Naval Observatory. Preferences stay on your device.$\r$\n$\r$\nThe full application and data terms are included with the installation."
 !insertmacro MUI_PAGE_WELCOME
@@ -83,9 +83,9 @@ Section "FerricWeather" SEC_MAIN
     SetOverwrite on
     ClearErrors
     File /oname=FerricWeather.exe "${APP_EXE}"
-    File /oname=README.md "../README.md"
-    File /oname=LICENSE.txt "../LICENSE"
-    File /oname=NOTICE.md "../NOTICE.md"
+    File /oname=README.md "${__FILEDIR__}\..\README.md"
+    File /oname=LICENSE.txt "${__FILEDIR__}\..\LICENSE"
+    File /oname=NOTICE.md "${__FILEDIR__}\..\NOTICE.md"
     File /oname=ThirdPartyNotices.txt "${NOTICES}"
     IfErrors install_error
     ClearErrors
