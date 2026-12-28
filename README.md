@@ -16,19 +16,20 @@ A simple, rust coded weather widget for your desktop.
 
 ## Features
 
-- Compact weather pill; click to expand and collapse a five-day forecast with current conditions, high/low, and local sunrise/sunset.
+- Compact weather pill; click to smoothly expand and collapse a five-day forecast with current conditions, high/low, and local sunrise/sunset.
 - Search your own city or postal code on first run, and select the matching country/region. Right-click **Change location** any time. There is no default location or automatic location detection.
 - Lunar phase illustration, named phase, and next full moon countdown from USNO (UTC), with a clearly labelled estimate if unavailable.
 - Native translucent window with rounded corners, independently adjustable glass tint (CIELAB/HEX) and 25–100% backdrop opacity, plus an opaque safe mode.
 - 4×4 coverage-sampled weather and moon icons, CIELAB D65 accent picker, live preview, and exact HEX RGB input.
 - Automatically reads WinRust colours, theme and font if WinRust is present. Otherwise uses native Windows UI font and the built-in palette. Choose any installed typeface via the native Windows font picker, or reset to the inherited font.
 - Drag to position, optionally lock position, pin above windows, opt into startup for your own Windows account, or reset.
+- Manual **Check for updates** opens the official GitHub release page only with your consent; no automatic downloading or installation.
 
 ## Quick start
 
 1. Run the latest **FerricWeather_Setup** executable. It installs to `%APPDATA%\FerricWeather`, creates a current-user Start menu shortcut and registers an uninstall entry. No administrator privileges required. Alternatively, extract the portable ZIP and run FerricWeather.exe. The build is unsigned; Windows may warn, and source and checksums are provided for review. See [Code signing policy](SIGNING.md).
 2. Enter a city or postal code into the first-run location chooser, press **Search**, choose the correct result, and press **Use location**. The local timezone is determined by the coordinates.
-3. Click the pill to open or close the forecast. Right-click for preferences and **Exit**.
+3. Click the pill to open or close the forecast with a brief eased animation (respects the Windows animation setting). Right-click for preferences and **Exit**.
 4. Optional: choose **Accent colour (Lab)** to change the accent. The grey matrix cells are outside the sRGB gamut. Set L* with the side slider or type a six-digit hex value. Click **Apply** to save, **Cancel** to revert, or **Use WinRust**, followed by Apply, to follow its accent again.
 5. Optional: right-click **Choose typeface** and select any installed font. Sizes and weights stay adapted to the interface; choose **Use WinRust / Windows font** to reset.
 6. Optional: choose **Glass tint & opacity (Lab)** to select a backdrop colour and 25–100% opacity independently of the accent. **Use theme** restores the inherited glass appearance. Turn **Translucent glass** on to see the opacity effect; the toggle and glass preferences are saved.
@@ -42,7 +43,7 @@ For users moving from the old Qualia Weather prototype, close it and disable its
 
 ## Lightweight by design
 
-- No continuous rendering loop; the native surface updates on user interaction, weather changes, and theme updates.
+- No continuous rendering loop; the native surface updates on user interaction, weather changes, and theme updates. A short-lived timer animates expansion/collapse and stops after the transition.
 - One background weather refresh per 15 minutes; USNO phase-table data reused until consumed. Search requests only occur after the user presses the Search button.
 - A failed weather request keeps the last valid reading, marks the data offline, and retries after a minute.
 - Uses Windows WinHTTP and GDI/AlphaBlend, with native layered-window presentation. The glass surface is translucent, not real-time background blur.
@@ -63,11 +64,11 @@ The portable core tests also run on Linux. `cargo run --example preview --locked
 
 ## Release status
 
-The 1.1.0 release adds independent glass customisation and a native Windows CI installation/uninstallation smoke test. See [Windows build and tests](https://github.com/theforkyouguy/FerricWeather/actions/workflows/build.yml) for the exact build result. The predecessor was tested live on Windows; the new glass picker, typeface chooser and global location chooser still need hands-on Windows visual validation.
+The 1.1.1 release adds smooth expansion/collapse and a manual update check to the independently customisable glass surface. Native Windows CI includes installation/uninstallation smoke tests. See [Windows build and tests](https://github.com/theforkyouguy/FerricWeather/actions/workflows/build.yml) for the exact build result. Core logic and installer verification run in CI; the live transition and update dialog should be verified on an interactive Windows desktop.
 
 ## Privacy and attribution
 
-The app never detects your IP location or GPS position. It searches only when asked and saves your selected city/coordinates, accent, glass preferences, typeface and window position locally under `%LOCALAPPDATA%\FerricWeather\position.json`. Startup is off by default and only creates/removes the app's own HKCU Run entry if toggled.
+The app never detects your IP location or GPS position. The manual update check sends a request to the public GitHub releases API only when selected; it sends no location or preferences and never installs anything. It searches only when asked and saves your selected city/coordinates, accent, glass preferences, typeface and window position locally under `%LOCALAPPDATA%\FerricWeather\position.json`. Startup is off by default and only creates/removes the app's own HKCU Run entry if toggled.
 
 Weather: [Open-Meteo](https://open-meteo.com/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Location search: [GeoNames](https://www.geonames.org/) via [Open-Meteo geocoding](https://open-meteo.com/en/docs/geocoding-api). Lunar event times: [USNO](https://aa.usno.navy.mil/data/MoonPhases). The included free API endpoints are intended for non-commercial personal use. See [NOTICE](NOTICE.md) for details and provider terms.
 

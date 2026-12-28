@@ -42,7 +42,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dist = Join-Path $env:RUNNER_TEMP 'ferric-artifacts'
-          $setup = Join-Path $dist 'FerricWeather_Setup_v1.1.0.exe'
+          $setup = Join-Path $dist 'FerricWeather_Setup_v1.1.1.exe'
           $app = Join-Path $dist 'FerricWeather.exe'
           $installed = Join-Path $env:APPDATA 'FerricWeather'
           $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FerricWeather'
@@ -51,7 +51,7 @@ jobs:
           $before = (Get-ItemProperty -LiteralPath $startup -Name FerricWeather -ErrorAction SilentlyContinue).FerricWeather
           foreach ($binary in @($app, $setup)) {
             $version = (Get-Item -LiteralPath $binary).VersionInfo
-            if ($version.ProductName -ne 'FerricWeather' -or $version.ProductVersion -ne '1.1.0') { throw "Unexpected product metadata: $binary" }
+            if ($version.ProductName -ne 'FerricWeather' -or $version.ProductVersion -ne '1.1.1') { throw "Unexpected product metadata: $binary" }
           }
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Setup exited with $($p.ExitCode)" }
@@ -74,11 +74,11 @@ jobs:
           name: ferricweather-unsigned-windows-x64
           path: ${{ runner.temp }}/ferric-artifacts/
           if-no-files-found: error
-  publish-1-1-0:
+  publish-1-1-1:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'theforkyouguy/FerricWeather'
     concurrency:
-      group: ferricweather-release-1.1.0
+      group: ferricweather-release-1.1.1
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
@@ -95,9 +95,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.1.0 >/dev/null 2>&1; then
+          if gh release view v1.1.1 >/dev/null 2>&1; then
             echo "Release already exists; leaving it unchanged."
           else
-            (cd release-files && sha256sum -c SHA256_v1.1.0.txt)
-            gh release create v1.1.0 release-files/FerricWeather_Setup_v1.1.0.exe release-files/FerricWeather_v1.1.0_Windows_x64.zip release-files/SHA256_v1.1.0.txt --target "$GITHUB_SHA" --title "FerricWeather 1.1.0" --notes-file installer/RELEASE_NOTES_1.1.0.md
+            (cd release-files && sha256sum -c SHA256_v1.1.1.txt)
+            gh release create v1.1.1 release-files/FerricWeather_Setup_v1.1.1.exe release-files/FerricWeather_v1.1.1_Windows_x64.zip release-files/SHA256_v1.1.1.txt --target "$GITHUB_SHA" --title "FerricWeather 1.1.1" --notes-file installer/RELEASE_NOTES_1.1.1.md
           fi

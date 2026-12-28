@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 — Transition polish
+
+- Eased 160 ms expand and 140 ms collapse transitions, with a clipped forecast and fully readable header. Respects Windows animation accessibility settings; animation timer stops when idle.
+- Optional manual release check, opening only the official GitHub releases page with consent; no automatic download, installation or telemetry.
+
 ## 1.1.0 — Glass customisation
 
 - Independent CIELAB/HEX glass tint, 25–100% opacity slider and persisted translucent/solid preference.

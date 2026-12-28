@@ -16,15 +16,15 @@ use windows_sys::Win32::{
 };
 const CLASS:&str="FerricWeatherPanelV1";
 const W:i32=342; const H:i32=56; const EW:i32=382; const EH:i32=432;
-const TIMER:usize=1;
-const REFRESH:u32=100; const PIN:u32=101; const EXIT:u32=102; const SOLID:u32=103; const RESET:u32=104; const LOCK:u32=105; const ACCENT:u32=106; const STARTUP:u32=107; const LOCATION:u32=108; const SOURCES:u32=109; const TYPEFACE:u32=110; const RESET_FONT:u32=111; const GLASS:u32=112; const LOCATION_OPEN:u32=WM_APP+10;
+const TIMER:usize=1; const ANIMATION_TIMER:usize=2;
+const REFRESH:u32=100; const PIN:u32=101; const EXIT:u32=102; const SOLID:u32=103; const RESET:u32=104; const LOCK:u32=105; const ACCENT:u32=106; const STARTUP:u32=107; const LOCATION:u32=108; const SOURCES:u32=109; const TYPEFACE:u32=110; const RESET_FONT:u32=111; const GLASS:u32=112; const UPDATE:u32=113; const LOCATION_OPEN:u32=WM_APP+10;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain([0]).collect()}
 fn error(s:&str)->String{format!("{s}: {}",std::io::Error::last_os_error())}
 struct Internet(*mut c_void);
 impl Drop for Internet{fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}}}
 fn handle(h:*mut c_void,what:&str)->Result<Internet,String>{if h.is_null(){Err(error(what))}else{Ok(Internet(h))}}
 fn http_get(host:&str,path:&str)->Result<Vec<u8>,String>{unsafe{
-    let ua=wide("FerricWeather/1.1.0 (Windows native)");
+    let ua=wide(concat!("FerricWeather/",env!("CARGO_PKG_VERSION")," (Windows native)"));
     let session=handle(WinHttpOpen(ua.as_ptr(),WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,null(),null(),0),"Open network session")?;
     WinHttpSetTimeouts(session.0,5000,7000,7000,9000);
     let host=wide(host);
@@ -105,15 +105,26 @@ fn save_position(a:&App){
 }
 
 struct Reply{weather:Result<Weather,String>,moons:Option<Vec<NaiveDateTime>>}
-struct Drag{start:POINT,rect:RECT,moved:bool}
+struct Drag{start:POINT,rect:RECT,moved:bool,can_move:bool}
+#[derive(Clone,Copy)]
+struct Transition{from:RECT,to:RECT,start:Instant,duration:u64}
 struct App{
     t:Theme,layered:bool,glass_enabled:bool,expanded:bool,up:bool,pinned:bool,locked:bool,saved_xy:Option<[i32;2]>,accent:Option<u32>,preview:Option<Option<u32>>,custom_font:Option<String>,location:Option<Location>,glass:GlassSettings,preview_glass:Option<GlassSettings>,
-    pill:RECT,drag:Option<Drag>,weather:Option<Weather>,moons:Vec<NaiveDateTime>,
+    pill:RECT,drag:Option<Drag>,transition:Option<Transition>,update_result:Option<Receiver<Result<Option<String>,String>>>,weather:Option<Weather>,moons:Vec<NaiveDateTime>,
     result:Option<Receiver<Reply>>,next:Instant,last_ok:Option<Instant>,status:Option<String>,demo:bool,
 }
 impl App{
     fn new(demo:bool,safe:bool)->Self{let saved=load_position(demo); let accent=saved.accent.filter(|v|*v<=0xffffff);let custom_font=saved.font.filter(|f|valid_custom_font(f));let glass=saved.glass.normalized(); Self{t:theme_settings(accent,custom_font.as_deref(),glass),layered:!safe,glass_enabled:!safe&&glass.enabled.unwrap_or(true),expanded:false,up:true,pinned:true,locked:saved.locked,saved_xy:saved.xy,accent,preview:None,custom_font,glass,preview_glass:None,location:if demo{Some(demo_location())}else{saved.location.filter(Location::validate)},
-        pill:unsafe{zeroed()},drag:None,weather:None,moons:Vec::new(),result:None,next:Instant::now(),last_ok:None,status:None,demo}}
+        pill:unsafe{zeroed()},drag:None,transition:None,update_result:None,weather:None,moons:Vec::new(),result:None,next:Instant::now(),last_ok:None,status:None,demo}}
+    fn showing_body(&self)->bool{self.expanded||self.transition.is_some()}
+    fn check_updates(&mut self){
+        if self.demo||self.update_result.is_some(){return;}
+        let (tx,rx)=mpsc::channel();self.update_result=Some(rx);
+        std::thread::spawn(move||{
+            let r=http_get(update::RELEASE_HOST,update::RELEASE_PATH).and_then(|b|update::newer_release(&b,env!("CARGO_PKG_VERSION")));
+            let _=tx.send(r);
+        });
+    }
     fn effective_glass(&self)->GlassSettings{self.preview_glass.unwrap_or(self.glass)}
     fn current_theme(&self)->Theme{theme_settings(self.preview.unwrap_or(self.accent),self.custom_font.as_deref(),self.effective_glass())}
     fn begin(&mut self){
@@ -175,6 +186,7 @@ fn stay_on_screen(r:RECT, m:RECT)->RECT{
 }
 unsafe fn set_rect(hwnd:HWND,r:RECT,pin:bool){SetWindowPos(hwnd,if pin{HWND_TOPMOST}else{HWND_NOTOPMOST},r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_SHOWWINDOW);}
 unsafe fn start_pos(hwnd:HWND,a:&mut App){
+    KillTimer(hwnd,ANIMATION_TIMER);a.transition=None;
     let m=workarea(rect(hwnd));let d=dpi(hwnd);let w=scale(W,d);let h=scale(H,d);let gap=scale(14,d);
     a.pill=RECT{left:m.right-w-gap,top:m.bottom-h-gap,right:m.right-gap,bottom:m.bottom-gap};a.expanded=false;
     if let Some([x,y])=a.saved_xy {
@@ -183,10 +195,60 @@ unsafe fn start_pos(hwnd:HWND,a:&mut App){
     }
     set_rect(hwnd,a.pill,a.pinned);
 }
+// One short-lived Win32 timer; the native per-pixel window is resized and
+// presented atomically rather than stretching a screenshot or running idle.
+unsafe fn motion_enabled()->bool{
+    let mut enabled:BOOL=0;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,(&mut enabled as *mut BOOL).cast(),0)!=0&&enabled!=0
+}
+unsafe fn present_at(hwnd:HWND,a:&mut App,r:RECT){
+    if a.layered&&present_layered_at(hwnd,a,r){return;}
+    set_rect(hwnd,r,a.pinned);redraw(hwnd,a);
+}
+unsafe fn finish_transition(hwnd:HWND,a:&mut App){
+    KillTimer(hwnd,ANIMATION_TIMER);
+    if let Some(t)=a.transition.take(){present_at(hwnd,a,t.to);}
+}
+unsafe fn tick_transition(hwnd:HWND,a:&mut App){
+    let Some(t)=a.transition else{KillTimer(hwnd,ANIMATION_TIMER);return;};
+    let elapsed=t.start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    if elapsed>=t.duration {finish_transition(hwnd,a);}
+    else {present_at(hwnd,a,from(transition::frame(ar(t.from),ar(t.to),elapsed,t.duration)));}
+}
 unsafe fn toggle(hwnd:HWND,a:&mut App){
-    if a.expanded{a.expanded=false;set_rect(hwnd,a.pill,a.pinned);}
-    else{a.pill=rect(hwnd);let d=dpi(hwnd);let (r,up)=expanded_rect(ar(a.pill),ar(workarea(a.pill)),scale(EW,d),scale(EH,d));a.up=up;a.expanded=true;set_rect(hwnd,from(r),a.pinned);}
-    redraw(hwnd,a);
+    if a.drag.is_some(){return;}
+    let current=rect(hwnd);
+    if !a.expanded&&a.transition.is_none(){a.pill=current;}
+    a.expanded=!a.expanded;
+    let target=if a.expanded{
+        let d=dpi(hwnd);let (r,up)=expanded_rect(ar(a.pill),ar(workarea(a.pill)),scale(EW,d),scale(EH,d));a.up=up;from(r)
+    }else{a.pill};
+    let full=scale(EH-H,dpi(hwnd)).max(1) as u64;
+    let remaining=((current.bottom-current.top)-(target.bottom-target.top)).unsigned_abs() as u64;
+    let nominal=if a.expanded{transition::OPEN_MS}else{transition::CLOSE_MS};
+    let duration=(nominal*remaining/full).clamp(45,nominal);
+    if !motion_enabled()||ar(current)==ar(target){
+        KillTimer(hwnd,ANIMATION_TIMER);a.transition=None;present_at(hwnd,a,target);return;
+    }
+    a.transition=Some(Transition{from:current,to:target,start:Instant::now(),duration});
+    if SetTimer(hwnd,ANIMATION_TIMER,15,None)==0{finish_transition(hwnd,a);}else{tick_transition(hwnd,a);}
+}
+unsafe fn report_update(hwnd:HWND,a:&mut App){
+    if a.transition.is_some()||a.drag.is_some(){return;}
+    let Some(rx)=a.update_result.as_ref()else{return;};
+    let answer=match rx.try_recv(){Ok(r)=>r,Err(mpsc::TryRecvError::Empty)=>return,Err(mpsc::TryRecvError::Disconnected)=>Err("Update request ended unexpectedly".into())};
+    a.update_result=None;
+    let title=wide("FerricWeather · Updates");
+    match answer{
+        Ok(Some(v))=>{
+            let message=wide(&format!("FerricWeather {v} is available. You have {}.
+
+Open the official GitHub release page? Nothing will be downloaded or installed automatically.",env!("CARGO_PKG_VERSION")));
+            if MessageBoxW(hwnd,message.as_ptr(),title.as_ptr(),MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON2)==IDYES{open_source(hwnd,update::RELEASE_PAGE);}
+        },
+        Ok(None)=>{MessageBoxW(hwnd,wide(&format!("You already have the latest release ({}).",env!("CARGO_PKG_VERSION"))).as_ptr(),title.as_ptr(),MB_OK|MB_ICONINFORMATION);},
+        Err(e)=>{MessageBoxW(hwnd,wide(&format!("Couldn't check for updates. {e}")).as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING);},
+    }
 }
 unsafe fn open_source(hwnd:HWND,url:&str){
     ShellExecuteW(hwnd,wide("open").as_ptr(),wide(url).as_ptr(),null(),null(),SW_SHOWNORMAL);
@@ -197,16 +259,18 @@ unsafe fn change_location(hwnd:HWND,a:&mut App,loc:Location){
     save_position(a);a.begin();redraw(hwnd,a);
 }
 unsafe fn context(hwnd:HWND,a:&mut App){
+    finish_transition(hwnd,a);
     let menu=CreatePopupMenu();if menu.is_null(){return;}
     let startup_entry=if a.demo{None}else{startup::existing()};
     let startup_label=if startup_entry.is_some()&&startup_entry!=startup::current_command(){"Run on startup (other location)"}else{"Run on startup"};
-    for (id,label,flags) in [(LOCATION,"Change location…",0),(REFRESH,"Refresh now",if a.location.is_none(){MF_GRAYED}else{0}),(PIN,"Always on top",if a.pinned{MF_CHECKED}else{0}),(SOLID,"Translucent glass",if !a.layered{MF_GRAYED}else if a.glass_enabled{MF_CHECKED}else{0}),(GLASS,"Glass tint & opacity (Lab)…",0),(LOCK,"Lock position",if a.locked{MF_CHECKED}else{0}),(ACCENT,"Accent colour (Lab)…",0),(TYPEFACE,"Choose typeface…",0),(RESET_FONT,"Use WinRust / Windows font",if a.custom_font.is_none(){MF_CHECKED}else{0}),(STARTUP,startup_label,if a.demo{MF_GRAYED}else if startup_entry.is_some(){MF_CHECKED}else{0}),(RESET,"Reset position",0),(SOURCES,"Weather data · Open-Meteo",0),(EXIT,"Exit weather panel",0)]{
+    for (id,label,flags) in [(LOCATION,"Change location…",0),(REFRESH,"Refresh now",if a.location.is_none(){MF_GRAYED}else{0}),(PIN,"Always on top",if a.pinned{MF_CHECKED}else{0}),(SOLID,"Translucent glass",if !a.layered{MF_GRAYED}else if a.glass_enabled{MF_CHECKED}else{0}),(GLASS,"Glass tint & opacity (Lab)…",0),(LOCK,"Lock position",if a.locked{MF_CHECKED}else{0}),(ACCENT,"Accent colour (Lab)…",0),(TYPEFACE,"Choose typeface…",0),(RESET_FONT,"Use WinRust / Windows font",if a.custom_font.is_none(){MF_CHECKED}else{0}),(STARTUP,startup_label,if a.demo{MF_GRAYED}else if startup_entry.is_some(){MF_CHECKED}else{0}),(RESET,"Reset position",0),(UPDATE,if a.update_result.is_some(){"Checking for updates…"}else{"Check for updates…"},if a.demo||a.update_result.is_some(){MF_GRAYED}else{0}),(SOURCES,"Weather data · Open-Meteo",0),(EXIT,"Exit weather panel",0)]{
         AppendMenuW(menu,MF_STRING|flags,id as usize,wide(label).as_ptr());
     }
     let mut p:POINT=zeroed();GetCursorPos(&mut p);SetForegroundWindow(hwnd);
     let command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,null()) as u32;DestroyMenu(menu);
     match command{
         LOCATION=>location_picker::open(hwnd,a),
+        UPDATE=>a.check_updates(),
         SOURCES=>open_source(hwnd,"https://open-meteo.com/"),
         REFRESH=>{a.begin();redraw(hwnd,a);},
         PIN=>{a.pinned=!a.pinned;set_rect(hwnd,rect(hwnd),a.pinned);},
@@ -241,7 +305,9 @@ impl Painter{
         let pen=CreatePen(PS_SOLID,self.s(thick).max(1),c);let old=SelectObject(self.dc,pen);MoveToEx(self.dc,self.s(x),self.s(y),null_mut());LineTo(self.dc,self.s(x2),self.s(y2));SelectObject(self.dc,old);DeleteObject(pen);
     }
     unsafe fn vector_icon(&self,x:i32,y:i32,n:i32,art:IconArt){
-        let size=self.s(n).max(1);let pixels=antialiased_icon(art,size as usize,self.t.palette);
+        let size=self.s(n).max(1);let bounds=RECT{left:self.s(x),top:self.s(y),right:self.s(x)+size,bottom:self.s(y)+size};
+        if RectVisible(self.dc,&bounds)==0{return;}
+        let pixels=antialiased_icon(art,size as usize,self.t.palette);
         if pixels.is_empty(){return;}
         let mem=CreateCompatibleDC(self.dc);if mem.is_null(){return;}
         let mut bmi:BITMAPINFO=zeroed();bmi.bmiHeader.biSize=size_of::<BITMAPINFOHEADER>() as u32;
@@ -269,7 +335,7 @@ impl Painter{
             let top=blend(p.bg,p.text,0.075);let bottom=p.bg;
             for i in 0..24 {let y=height*i/24;let yy=height*(i+1)/24;self.fill(0,y,width+2,yy-y+1,blend(top,bottom,i as f32/23.0));}
         }
-        let hy=if a.expanded&&a.up {height-H}else{0};
+        let (hy,y,clip_top,clip_bottom)=transition::layout(height,H,EH,a.up,a.showing_body());
         let accent=p.accent;
         if let Some(w)=&a.weather{
             let phase=w.daily.moon_phase[0];self.icon(14,hy+13,30,weather_icon(w.current.weather_code,w.current.is_day==1));
@@ -279,9 +345,12 @@ impl Painter{
         let (cx,cy)=(width-20,hy+28);
         let dir=if a.expanded {if a.up{1}else{-1}} else {if a.up{-1}else{1}};
         self.line(cx-4,cy-dir*3,cx,cy+dir*2,accent,2);self.line(cx,cy+dir*2,cx+4,cy-dir*3,accent,2);
-        if a.expanded{
-            let y=if a.up {10}else{H+10};let w=width-32;
-            self.line(15,if a.up{hy}else{H},width-15,if a.up{hy}else{H},p.line,1);
+        if a.showing_body()&&clip_bottom>clip_top{
+            let saved=SaveDC(self.dc);
+            if saved!=0{
+            IntersectClipRect(self.dc,0,self.s(clip_top),self.s(width),self.s(clip_bottom));
+            let w=width-32;
+
             self.text(16,y,w,19,&format!("{}  ·  WEATHER",a.location.as_ref().map(|l|l.name.to_uppercase()).unwrap_or_else(||"FERRICWEATHER".into())),12,true,accent,DT_LEFT);
             if let Some(data)=&a.weather{
                 let d=&data.daily;let cur=&data.current;
@@ -312,6 +381,9 @@ impl Painter{
                 self.text(16,y+50,w,28,if a.location.is_none(){"Choose your location"}else if a.status.is_some(){"Couldn't reach weather services"}else{"Loading forecast…"},18,true,p.text,DT_LEFT);
                 self.text(16,y+84,w,24,if a.location.is_none(){"Right-click → Change location"}else{"Right-click to refresh or exit."},13,false,p.dim,DT_LEFT);
             }
+            RestoreDC(self.dc,saved);
+            self.line(15,if a.up{hy}else{H},width-15,if a.up{hy}else{H},p.line,1);
+            }
         }
         self.border(width,height);
     }
@@ -328,8 +400,7 @@ unsafe fn paint(hwnd:HWND,a:&App){
     if !bmp.is_null(){DeleteObject(bmp);}if !mem.is_null(){DeleteDC(mem);}
     EndPaint(hwnd,&ps);
 }
-unsafe fn present_layered(hwnd:HWND,a:&App)->bool{
-    let r=rect(hwnd);
+unsafe fn present_layered_at(hwnd:HWND,a:&App,r:RECT)->bool{
     let (width,height)=(r.right-r.left,r.bottom-r.top);
     if width<=0||height<=0||width>4096||height>4096 {return false;}
     let d=dpi(hwnd);
@@ -361,7 +432,7 @@ unsafe fn present_layered(hwnd:HWND,a:&App)->bool{
 }
 unsafe fn redraw(hwnd:HWND,a:&mut App){
     if a.layered {
-        if present_layered(hwnd,a){return;}
+        if present_layered_at(hwnd,a,rect(hwnd)){return;}
         // Fall back without relying on any translucent compositor feature.
         a.layered=false;a.glass_enabled=false;
         let style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE) as u32;
@@ -374,7 +445,7 @@ unsafe fn redraw(hwnd:HWND,a:&mut App){
     // runs after this callback releases the UI state; no acrylic needs a capture.
 }
 unsafe extern "system" fn wnd(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
-    if msg==WM_DESTROY{KillTimer(hwnd,TIMER);PostQuitMessage(0);return 0;}
+    if msg==WM_DESTROY{KillTimer(hwnd,TIMER);KillTimer(hwnd,ANIMATION_TIMER);PostQuitMessage(0);return 0;}
     if msg==WM_ERASEBKGND{return 1;}
     STATE.with(|s|{
         let Ok(mut state)=s.try_borrow_mut()else{return DefWindowProcW(hwnd,msg,wp,lp);};
@@ -385,14 +456,15 @@ unsafe extern "system" fn wnd(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
                 let mut ps:PAINTSTRUCT=zeroed();BeginPaint(hwnd,&mut ps);EndPaint(hwnd,&ps);
                 // Avoid an UpdateLayeredWindow / WM_PAINT feedback loop. State changes present explicitly.
             }else{paint(hwnd,a);}0}
-            WM_TIMER=>{let t=a.current_theme();let changed=t!=a.t;if changed{a.t=t;}
-                let data=a.tick();if changed||data{redraw(hwnd,a);}0}
+            WM_TIMER if wp==ANIMATION_TIMER=>{tick_transition(hwnd,a);0}
+            WM_TIMER if wp==TIMER=>{let t=a.current_theme();let changed=t!=a.t;if changed{a.t=t;}
+                let data=a.tick();if changed||data{redraw(hwnd,a);}report_update(hwnd,a);0}
             WM_LBUTTONDOWN=>{
                 let y=(lp>>16) as i16 as i32;
                 let r=rect(hwnd);let h=scale(H,dpi(hwnd));
-                let header=!a.expanded || (if a.up{y>=r.bottom-r.top-h}else{y<h});
-                if header{let mut p:POINT=zeroed();GetCursorPos(&mut p);a.drag=Some(Drag{start:p,rect:r,moved:false});SetCapture(hwnd);}
-                else if a.expanded&&a.weather.is_some(){
+                let header=!a.showing_body() || (if a.up{y>=r.bottom-r.top-h}else{y<h});
+                if header{let mut p:POINT=zeroed();GetCursorPos(&mut p);a.drag=Some(Drag{start:p,rect:r,moved:false,can_move:a.transition.is_none()});SetCapture(hwnd);}
+                else if a.expanded&&a.transition.is_none()&&a.weather.is_some(){
                     let footer_y=scale(if a.up{356}else{H+356},dpi(hwnd));
                     if y>=footer_y&&y<footer_y+scale(18,dpi(hwnd)){open_source(hwnd,"https://open-meteo.com/");}
                 }0
@@ -400,15 +472,15 @@ unsafe extern "system" fn wnd(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
             WM_MOUSEMOVE=>{
                 if let Some(drag)=&mut a.drag{let mut p:POINT=zeroed();GetCursorPos(&mut p);let dx=p.x-drag.start.x;let dy=p.y-drag.start.y;
                     if drag_crossed_threshold(dx,dy){drag.moved=true;}
-                    if drag.moved&&!a.locked{let r=drag.rect;SetWindowPos(hwnd,null_mut(),r.left+dx,r.top+dy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}
+                    if drag.moved&&drag.can_move&&!a.locked{let r=drag.rect;SetWindowPos(hwnd,null_mut(),r.left+dx,r.top+dy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}
                 }0
             }
             WM_LBUTTONUP=>{
-                if let Some(drag)=a.drag.take(){ReleaseCapture();if header_release(drag.moved,a.locked)==HeaderRelease::CommitDrag{let before=rect(hwnd);let r=stay_on_screen(before,workarea(before));set_rect(hwnd,r,a.pinned);if a.expanded{
+                if let Some(drag)=a.drag.take(){ReleaseCapture();if header_release(drag.moved,a.locked||!drag.can_move)==HeaderRelease::CommitDrag{let before=rect(hwnd);let r=stay_on_screen(before,workarea(before));set_rect(hwnd,r,a.pinned);if a.expanded{
                             let dx=r.left-drag.rect.left;let dy=r.top-drag.rect.top;a.pill.left+=dx;a.pill.right+=dx;a.pill.top+=dy;a.pill.bottom+=dy;
                         }else{a.pill=r;}
                         a.saved_xy=Some([a.pill.left,a.pill.top]);save_position(a);redraw(hwnd,a);
-                    }else if header_release(drag.moved,a.locked)==HeaderRelease::Toggle{if a.location.is_none(){location_picker::open(hwnd,a);}else{toggle(hwnd,a);}}}
+                    }else if header_release(drag.moved,a.locked||!drag.can_move)==HeaderRelease::Toggle{if a.location.is_none(){location_picker::open(hwnd,a);}else{toggle(hwnd,a);}}}
                 0
             }
             WM_CAPTURECHANGED=>{a.drag=None;0}
@@ -416,7 +488,8 @@ unsafe extern "system" fn wnd(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
             WM_KEYDOWN=>{if wp==VK_ESCAPE as usize&&a.expanded{toggle(hwnd,a);}else if wp==VK_RETURN as usize||wp==VK_SPACE as usize{toggle(hwnd,a);}0}
             WM_DPICHANGED=>{
                 let r=*(lp as *const RECT);
-                if a.expanded{a.expanded=false;let d=(wp&0xffff)as u32;let b=if a.up{r.bottom}else{r.top+scale(H,d)};a.pill=RECT{left:r.right-scale(W,d),right:r.right,top:b-scale(H,d),bottom:b};set_rect(hwnd,a.pill,a.pinned);}
+                let had_body=a.showing_body();KillTimer(hwnd,ANIMATION_TIMER);a.transition=None;
+                if had_body{a.expanded=false;let d=(wp&0xffff)as u32;let b=if a.up{r.bottom}else{r.top+scale(H,d)};a.pill=RECT{left:r.right-scale(W,d),right:r.right,top:b-scale(H,d),bottom:b};set_rect(hwnd,a.pill,a.pinned);}
                 else{a.pill=r;set_rect(hwnd,r,a.pinned);}redraw(hwnd,a);0
             }
             WM_SETTINGCHANGE|WM_THEMECHANGED|WM_DWMCOMPOSITIONCHANGED=>{a.t=a.current_theme();redraw(hwnd,a);0}
@@ -437,7 +510,7 @@ pub fn run(){unsafe{
     if RegisterClassW(&wc)==0{return;}
     let hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|if !safe{WS_EX_LAYERED}else{0},name.as_ptr(),wide("FerricWeather").as_ptr(),WS_POPUP,0,0,W,H,null_mut(),null_mut(),inst,null());
     if hwnd.is_null(){return;}
-    STATE.with(|s|if let Some(a)=s.borrow_mut().as_mut(){start_pos(hwnd,a);a.begin();if expand{toggle(hwnd,a);}else{redraw(hwnd,a);}if a.location.is_none(){PostMessageW(hwnd,LOCATION_OPEN,0,0);}});
+    STATE.with(|s|if let Some(a)=s.borrow_mut().as_mut(){start_pos(hwnd,a);a.begin();if expand{toggle(hwnd,a);finish_transition(hwnd,a);}else{redraw(hwnd,a);}if a.location.is_none(){PostMessageW(hwnd,LOCATION_OPEN,0,0);}});
     ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);SetTimer(hwnd,TIMER,2000,None);
     let mut msg:MSG=zeroed();while GetMessageW(&mut msg,null_mut(),0,0)>0{if !location_picker::handle_dialog_message(&mut msg){TranslateMessage(&msg);DispatchMessageW(&msg);}}
 }}
