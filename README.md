@@ -24,6 +24,7 @@ A simple, rust coded weather widget for your desktop.
 - Automatically reads WinRust colours, theme and font if WinRust is present. Otherwise uses native Windows UI font and the built-in palette. Choose any installed typeface via the native Windows font picker, or reset to the inherited font.
 - Drag to position, optionally lock position, pin above windows, opt into startup for your own Windows account, or reset.
 - Manual **Check for updates** opens the official GitHub release page only with your consent; no automatic downloading or installation.
+- UNIX in spirit: It's a tiny tool with a single purpose, you know how it will behave, and you're in full control of its usage and updates. This is only a Windows app however as there are likely a myriad of better options for Linux, Mac OS, and BSD. That said I don't like bullshit in my software and I'm sure you don't either so hey, if you like Pina Coladas...
 
 ## Quick start
 
